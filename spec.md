@@ -115,6 +115,16 @@ and rewrite `<img src="…">`:
 - For each remote URL (skip `data:` URIs — leave them as-is):
   - Download with a realistic browser User-Agent, follow redirects,
     10-second per-image timeout, 10 MB max size.
+  - **SSRF guard (required).** The URLs come from attacker-controlled
+    email, so this fetcher must not become a server-side request proxy
+    into your own network. Restrict schemes to `http`/`https`. Resolve
+    the target host and refuse any request that resolves to a private,
+    loopback, link-local, or unique-local address (e.g. `127.0.0.0/8`,
+    `10/8`, `172.16/12`, `192.168/16`, `169.254/16`, `::1`, `fc00::/7`,
+    `169.254.169.254`). Re-check **after every redirect**, not just the
+    first URL, to close DNS-rebinding and redirect-to-internal tricks.
+    Remember the fetched bytes are re-served publicly at `/images/<hash>`,
+    so an un-guarded fetcher is also an internal-data exfiltration channel.
   - On success: store the bytes at `DATA_DIR/images/<sha256-of-content>`,
     insert a row in `images` (hash, original URL, content type, size,
     timestamp), and rewrite the `src` attribute to `/images/<hash>` in
@@ -136,6 +146,18 @@ read path.
 
 Goal: emails authored for fixed-width (~600px) desktop tables should
 render acceptably in a narrow mobile RSS reader pane.
+
+> **Security note — this transform is not a security boundary.** The
+> steps below are cosmetic (widths, spacers, MSO cruft). Email HTML is
+> fully attacker-controlled — anyone can send mail to an open MX — and
+> the output here is rendered by RSS readers (often WebViews) and by the
+> admin UI. Run a **separate, mandatory sanitization pass** with an
+> allowlist-based sanitizer (e.g. DOMPurify / `sanitize-html`) on the way
+> out, before the cosmetic transform. It must drop `<script>`, `on*`
+> event-handler attributes, `javascript:`/`data:text/html` URLs,
+> `<iframe>`, `<object>`/`<embed>`, and `<form>`. Do not rely on stripping
+> `<style>` (below) to make the HTML safe — that is a layout step, not a
+> sanitizer.
 
 ### Goals
 - Strip MSO conditional comments (Outlook-only fixed-width wrappers).
@@ -213,7 +235,12 @@ Everything else requires HTTP basic auth.
   visible, one hidden) with a client-side toggle and an explicit
   label of which is showing. Iframe isolation is non-negotiable:
   newsletter HTML and CSS otherwise destroy the surrounding admin
-  UI.
+  UI. **Add the `sandbox` attribute** (`sandbox=""` — empty, so no
+  scripts and no same-origin). A `srcdoc` iframe *without* `sandbox`
+  is same-origin and runs scripts, so hostile newsletter JS would
+  execute in the authenticated admin origin and could read the page or
+  call destructive endpoints like `/purge`. `html_original` is raw,
+  unsanitized email — the sandbox is what makes viewing it safe.
 
 ## 11. Purge + orphan-image GC
 
